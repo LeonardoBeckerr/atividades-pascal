@@ -11,6 +11,8 @@ uses
 
 type
 
+  TApiCnpj = (apiBrasilApi, apiCnpjWs);
+
   { TForm1 }
 
   TForm1 = class(TForm)
@@ -23,6 +25,8 @@ type
     btnPesquisar: TButton;
     btnSalvar: TButton;
     btnTestarBanco: TButton;
+    chkCnpjWs: TCheckBox;
+    chkApiBrasil: TCheckBox;
     dbgClientes: TDBGrid;
     dsClientes: TDataSource;
     edtAtividade: TEdit;
@@ -46,6 +50,7 @@ type
     gbDados: TGroupBox;
     gbFichaCliente: TGroupBox;
     ibConexao: TIBConnection;
+    lblApi: TLabel;
     lblAtividade: TLabel;
     lblBairro: TLabel;
     lblBanco: TLabel;
@@ -96,13 +101,17 @@ type
     procedure btnPesquisarClick(Sender: TObject);
     procedure btnSalvarClick(Sender: TObject);
     procedure btnTestarBancoClick(Sender: TObject);
+    procedure chkApiBrasilChange(Sender: TObject);
+    procedure chkCnpjWsChange(Sender: TObject);
     procedure dbgClientesDblClick(Sender: TObject);
     procedure edtCnpjKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure edtPesquisaKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure FormCreate(Sender: TObject);
+    procedure gbFichaClienteClick(Sender: TObject);
     procedure lblCnaeClick(Sender: TObject);
   private
     FClienteEditandoId: Integer;
+    FAtualizandoSelecaoApi: Boolean;
 
     // Utilitários de validação e formatação
     function SomenteDigitos(const ATexto: string): string;
@@ -114,11 +123,19 @@ type
     function FormatarDataISO(const ADataISO: string): string;
     function LimitarTexto(const ATexto: string; AMaxChars: Integer): string;
     function LerCampoJsonStr(AObj: TJSONObject; const AChave: string): string;
+    function LerObjetoJson(AObj: TJSONObject; const AChave: string): TJSONObject;
 
-    // Comunicação HTTP com BrasilAPI e preenchimento da tela
-    function ExecutarRequisicaoHTTP(const AUrl: string;
+    // Seleção de API e comunicação HTTP (BrasilAPI / CNPJ.ws)
+    function ObterApiSelecionada(out AApi: TApiCnpj): Boolean;
+    function NomeApi(AApi: TApiCnpj): string;
+    function UrlConsultaApi(AApi: TApiCnpj; const ACnpjLimpo: string): string;
+    function ExtrairMensagemErroApi(AJsonData: TJSONData): string;
+    procedure AtualizarRotuloApi;
+    function ExecutarRequisicaoHTTP(const AUrl, ANomeApi: string;
       out AStatusCode: Integer; out ACorpo: string; out AErro: string): Boolean;
-    procedure PreencherCamposComJson(AObj: TJSONObject);
+    procedure PreencherCamposComJsonBrasilApi(AObj: TJSONObject);
+    procedure PreencherCamposComJsonCnpjWs(AObj: TJSONObject);
+    procedure PreencherCamposComJson(AObj: TJSONObject; AApi: TApiCnpj);
     procedure ExibirResumoJsonDoFormulario;
 
     // Camada de Banco de Dados Firebird (SQLDB)
@@ -148,6 +165,7 @@ implementation
 
 const
   URL_BRASIL_API_CNPJ = 'https://brasilapi.com.br/api/cnpj/v1/';
+  URL_CNPJ_WS = 'https://publica.cnpj.ws/cnpj/';
   TIMEOUT_HTTP_MS = 15000;
 
 { TForm1 }
@@ -299,7 +317,92 @@ begin
   end;
 end;
 
-function TForm1.ExecutarRequisicaoHTTP(const AUrl: string;
+function TForm1.LerObjetoJson(AObj: TJSONObject; const AChave: string): TJSONObject;
+var
+  Item: TJSONData;
+begin
+  Result := nil;
+  if AObj = nil then
+    Exit;
+
+  Item := AObj.Find(AChave);
+  if (Item <> nil) and (Item is TJSONObject) then
+    Result := TJSONObject(Item);
+end;
+
+function TForm1.ObterApiSelecionada(out AApi: TApiCnpj): Boolean;
+begin
+  if chkApiBrasil.Checked and (not chkCnpjWs.Checked) then
+  begin
+    AApi := apiBrasilApi;
+    Result := True;
+  end
+  else if chkCnpjWs.Checked and (not chkApiBrasil.Checked) then
+  begin
+    AApi := apiCnpjWs;
+    Result := True;
+  end
+  else
+  begin
+    AApi := apiBrasilApi;
+    Result := False;
+  end;
+end;
+
+function TForm1.NomeApi(AApi: TApiCnpj): string;
+begin
+  case AApi of
+    apiBrasilApi: Result := 'BrasilAPI';
+    apiCnpjWs: Result := 'CNPJ.ws';
+  end;
+end;
+
+function TForm1.UrlConsultaApi(AApi: TApiCnpj; const ACnpjLimpo: string): string;
+begin
+  case AApi of
+    apiBrasilApi: Result := URL_BRASIL_API_CNPJ + ACnpjLimpo;
+    apiCnpjWs: Result := URL_CNPJ_WS + ACnpjLimpo;
+  end;
+end;
+
+function TForm1.ExtrairMensagemErroApi(AJsonData: TJSONData): string;
+var
+  Obj: TJSONObject;
+  Titulo, Detalhes: string;
+begin
+  Result := '';
+  if (AJsonData = nil) or (not (AJsonData is TJSONObject)) then
+    Exit;
+
+  Obj := TJSONObject(AJsonData);
+
+  // Padrão CNPJ.ws: { "status": 429, "titulo": "...", "detalhes": "..." }
+  Titulo := LerCampoJsonStr(Obj, 'titulo');
+  Detalhes := LerCampoJsonStr(Obj, 'detalhes');
+  if (Titulo <> '') and (Detalhes <> '') then
+    Exit(Titulo + ': ' + Detalhes);
+  if Detalhes <> '' then
+    Exit(Detalhes);
+  if Titulo <> '' then
+    Exit(Titulo);
+
+  // Padrão BrasilAPI: { "message": "..." }
+  Result := LerCampoJsonStr(Obj, 'message');
+  if Result = '' then
+    Result := LerCampoJsonStr(Obj, 'error');
+end;
+
+procedure TForm1.AtualizarRotuloApi;
+begin
+  if chkCnpjWs.Checked and (not chkApiBrasil.Checked) then
+    lblJson.Caption := 'JSON Retornado pela CNPJ.ws:'
+  else if chkApiBrasil.Checked and (not chkCnpjWs.Checked) then
+    lblJson.Caption := 'JSON Retornado pela BrasilAPI:'
+  else
+    lblJson.Caption := 'JSON Retornado pela API (selecione BrasilAPI ou CNPJ.ws):';
+end;
+
+function TForm1.ExecutarRequisicaoHTTP(const AUrl, ANomeApi: string;
   out AStatusCode: Integer; out ACorpo: string; out AErro: string): Boolean;
 var
   hSession, hUrl: HINTERNET;
@@ -341,10 +444,10 @@ begin
     begin
       LastErr := GetLastError;
       case LastErr of
-        12002: AErro := 'Tempo limite esgotado ao conectar na BrasilAPI. Verifique sua conexão ou tente novamente.';
-        12007: AErro := 'Sem conexão com a internet ou falha ao localizar o servidor da BrasilAPI (DNS).';
-        12029: AErro := 'Não foi possível conectar ao servidor da BrasilAPI (serviço indisponível ou sem internet).';
-        12030, 12031: AErro := 'A conexão com a BrasilAPI foi interrompida durante a consulta.';
+        12002: AErro := 'Tempo limite esgotado ao conectar na ' + ANomeApi + '. Verifique sua conexão ou tente novamente.';
+        12007: AErro := 'Sem conexão com a internet ou falha ao localizar o servidor da ' + ANomeApi + ' (DNS).';
+        12029: AErro := 'Não foi possível conectar ao servidor da ' + ANomeApi + ' (serviço indisponível ou sem internet).';
+        12030, 12031: AErro := 'A conexão com a ' + ANomeApi + ' foi interrompida durante a consulta.';
       else
         AErro := 'Falha de conexão com a internet ou erro de rede (código ' +
           IntToStr(LastErr) + ').';
@@ -367,7 +470,7 @@ begin
           if not InternetReadFile(hUrl, @Buffer[0], SizeOf(Buffer), BytesLidos) then
           begin
             LastErr := GetLastError;
-            AErro := 'Erro ao ler a resposta da BrasilAPI (código ' +
+            AErro := 'Erro ao ler a resposta da ' + ANomeApi + ' (código ' +
               IntToStr(LastErr) + ').';
             Exit;
           end;
@@ -394,7 +497,7 @@ begin
   end;
 end;
 
-procedure TForm1.PreencherCamposComJson(AObj: TJSONObject);
+procedure TForm1.PreencherCamposComJsonBrasilApi(AObj: TJSONObject);
 var
   TipoLogr, Logradouro, Complemento, EnderecoCompleto: string;
   Tel1, Tel2, Telefones, Situacao: string;
@@ -442,6 +545,80 @@ begin
   edtEmail.Text := LerCampoJsonStr(AObj, 'email');
 end;
 
+procedure TForm1.PreencherCamposComJsonCnpjWs(AObj: TJSONObject);
+var
+  EstabObj, AtivObj, CidadeObj, EstadoObj: TJSONObject;
+  CnpjValor, CnaeValor, TipoLogr, Logradouro, Complemento, EnderecoCompleto: string;
+  Tel1, Tel2, Telefones: string;
+begin
+  EstabObj := LerObjetoJson(AObj, 'estabelecimento');
+  AtivObj := LerObjetoJson(EstabObj, 'atividade_principal');
+  CidadeObj := LerObjetoJson(EstabObj, 'cidade');
+  EstadoObj := LerObjetoJson(EstabObj, 'estado');
+
+  CnpjValor := LerCampoJsonStr(EstabObj, 'cnpj');
+  if CnpjValor = '' then
+    CnpjValor := LerCampoJsonStr(EstabObj, 'cnpj_raiz') +
+      LerCampoJsonStr(EstabObj, 'cnpj_ordem') +
+      LerCampoJsonStr(EstabObj, 'cnpj_digito_verificador');
+  edtCnpjFicha.Text := FormatarCNPJ(CnpjValor);
+
+  edtRazaoSocial.Text := LerCampoJsonStr(AObj, 'razao_social');
+  edtNomeFantasia.Text := LerCampoJsonStr(EstabObj, 'nome_fantasia');
+  edtSituacao.Text := LerCampoJsonStr(EstabObj, 'situacao_cadastral');
+  edtDataAbertura.Text := FormatarDataISO(LerCampoJsonStr(EstabObj, 'data_inicio_atividade'));
+
+  CnaeValor := LerCampoJsonStr(AtivObj, 'id');
+  if CnaeValor <> '' then
+    edtCnae.Text := FormatarCNAE(CnaeValor)
+  else
+    edtCnae.Text := LerCampoJsonStr(AtivObj, 'subclasse');
+  edtAtividade.Text := LerCampoJsonStr(AtivObj, 'descricao');
+
+  TipoLogr := LerCampoJsonStr(EstabObj, 'tipo_logradouro');
+  Logradouro := LerCampoJsonStr(EstabObj, 'logradouro');
+  Complemento := LerCampoJsonStr(EstabObj, 'complemento');
+
+  EnderecoCompleto := Trim(TipoLogr + ' ' + Logradouro);
+  if Complemento <> '' then
+    EnderecoCompleto := EnderecoCompleto + ' - ' + Complemento;
+  edtEndereco.Text := EnderecoCompleto;
+
+  edtNumero.Text := LerCampoJsonStr(EstabObj, 'numero');
+  edtBairro.Text := LerCampoJsonStr(EstabObj, 'bairro');
+  edtMunicipio.Text := LerCampoJsonStr(CidadeObj, 'nome');
+  edtEstado.Text := UpperCase(LerCampoJsonStr(EstadoObj, 'sigla'));
+  edtCep.Text := FormatarCEP(LerCampoJsonStr(EstabObj, 'cep'));
+
+  Tel1 := LerCampoJsonStr(EstabObj, 'telefone1');
+  if Tel1 <> '' then
+    Tel1 := FormatarTelefone(LerCampoJsonStr(EstabObj, 'ddd1') + Tel1);
+
+  Tel2 := LerCampoJsonStr(EstabObj, 'telefone2');
+  if Tel2 <> '' then
+    Tel2 := FormatarTelefone(LerCampoJsonStr(EstabObj, 'ddd2') + Tel2);
+
+  Telefones := Tel1;
+  if (Tel2 <> '') and (Tel2 <> Tel1) then
+  begin
+    if Telefones <> '' then
+      Telefones := Telefones + ' / ' + Tel2
+    else
+      Telefones := Tel2;
+  end;
+  edtTelefone.Text := Telefones;
+
+  edtEmail.Text := LerCampoJsonStr(EstabObj, 'email');
+end;
+
+procedure TForm1.PreencherCamposComJson(AObj: TJSONObject; AApi: TApiCnpj);
+begin
+  case AApi of
+    apiBrasilApi: PreencherCamposComJsonBrasilApi(AObj);
+    apiCnpjWs: PreencherCamposComJsonCnpjWs(AObj);
+  end;
+end;
+
 procedure TForm1.ExibirResumoJsonDoFormulario;
 var
   Obj: TJSONObject;
@@ -466,6 +643,7 @@ begin
     Obj.Add('email', Trim(edtEmail.Text));
     Obj.Add('observacoes', Trim(memObservacoes.Text));
 
+    lblJson.Caption := 'Resumo JSON do Cliente (Firebird):';
     memJson.Text := Obj.FormatJSON([], 2);
     memJson.SelStart := 0;
   finally
@@ -822,6 +1000,7 @@ begin
   memJson.Clear;
 
   btnSalvar.Caption := 'Salvar Cliente';
+  AtualizarRotuloApi;
   AtualizarStatus('Aguardando consulta ou seleção de cliente.', 0);
 end;
 
@@ -836,6 +1015,14 @@ end;
 procedure TForm1.FormCreate(Sender: TObject);
 begin
   FClienteEditandoId := 0;
+  FAtualizandoSelecaoApi := True;
+  try
+    chkApiBrasil.Checked := True;
+    chkCnpjWs.Checked := False;
+  finally
+    FAtualizandoSelecaoApi := False;
+  end;
+
   pbProgresso.Min := 0;
   pbProgresso.Max := 100;
   pbProgresso.Position := 0;
@@ -855,6 +1042,11 @@ begin
   end;
 end;
 
+procedure TForm1.gbFichaClienteClick(Sender: TObject);
+begin
+
+end;
+
 procedure TForm1.lblCnaeClick(Sender: TObject);
 begin
 
@@ -862,11 +1054,19 @@ end;
 
 procedure TForm1.btnConsultarClick(Sender: TObject);
 var
-  CnpjLimpo, Url, Corpo, ErroHttp, MsgApi: string;
+  CnpjLimpo, Url, Corpo, ErroHttp, MsgApi, NomeProvedor: string;
   StatusCode, IdExistente: Integer;
+  ApiSelecionada: TApiCnpj;
   JsonData: TJSONData;
   JsonObj: TJSONObject;
 begin
+  if not ObterApiSelecionada(ApiSelecionada) then
+  begin
+    ShowMessage('Selecione qual API deseja utilizar para a consulta (BrasilAPI ou CNPJ.ws).');
+    chkApiBrasil.SetFocus;
+    Exit;
+  end;
+
   CnpjLimpo := SomenteDigitos(edtCnpj.Text);
   if CnpjLimpo = '' then
   begin
@@ -883,23 +1083,29 @@ begin
     Exit;
   end;
 
+  NomeProvedor := NomeApi(ApiSelecionada);
   edtCnpj.Text := FormatarCNPJ(CnpjLimpo);
-  Url := URL_BRASIL_API_CNPJ + CnpjLimpo;
+  Url := UrlConsultaApi(ApiSelecionada, CnpjLimpo);
+  AtualizarRotuloApi;
 
   btnConsultar.Enabled := False;
   Screen.Cursor := crHourGlass;
   try
-    AtualizarStatus('Consultando CNPJ ' + FormatarCNPJ(CnpjLimpo) + ' na BrasilAPI...', 30);
+    AtualizarStatus('Consultando CNPJ ' + FormatarCNPJ(CnpjLimpo) + ' na ' +
+      NomeProvedor + '...', 30);
 
-    if not ExecutarRequisicaoHTTP(Url, StatusCode, Corpo, ErroHttp) then
+    if not ExecutarRequisicaoHTTP(Url, NomeProvedor, StatusCode, Corpo, ErroHttp) then
     begin
-      memJson.Text := '// Erro na requisição HTTP:' + LineEnding + '// ' + ErroHttp;
-      AtualizarStatus('Falha na consulta à BrasilAPI.', 0);
-      ShowMessage('Não foi possível consultar a BrasilAPI:' + LineEnding + ErroHttp);
+      memJson.Text := '// Erro na requisição HTTP (' + NomeProvedor + '):' +
+        LineEnding + '// ' + ErroHttp;
+      AtualizarStatus('Falha na consulta à ' + NomeProvedor + '.', 0);
+      ShowMessage('Não foi possível consultar a ' + NomeProvedor + ':' +
+        LineEnding + ErroHttp);
       Exit;
     end;
 
-    AtualizarStatus('Resposta recebida (HTTP ' + IntToStr(StatusCode) + '). Processando JSON...', 70);
+    AtualizarStatus('Resposta da ' + NomeProvedor + ' recebida (HTTP ' +
+      IntToStr(StatusCode) + '). Processando JSON...', 70);
 
     // Exibe o JSON retornado no TMemo (formatado quando válido)
     JsonData := nil;
@@ -919,23 +1125,29 @@ begin
 
       if StatusCode <> 200 then
       begin
-        MsgApi := '';
-        if (JsonData <> nil) and (JsonData is TJSONObject) then
-          MsgApi := LerCampoJsonStr(TJSONObject(JsonData), 'message');
+        MsgApi := ExtrairMensagemErroApi(JsonData);
 
-        AtualizarStatus('BrasilAPI retornou HTTP ' + IntToStr(StatusCode), 0);
+        AtualizarStatus(NomeProvedor + ' retornou HTTP ' + IntToStr(StatusCode), 0);
         case StatusCode of
           400:
-            ShowMessage('CNPJ inválido segundo a BrasilAPI.' + LineEnding + MsgApi);
+            ShowMessage('CNPJ inválido segundo a ' + NomeProvedor + '.' +
+              LineEnding + MsgApi);
           404:
-            ShowMessage('CNPJ não encontrado na base da BrasilAPI.' + LineEnding + MsgApi);
+            ShowMessage('CNPJ não encontrado na base da ' + NomeProvedor + '.' +
+              LineEnding + MsgApi);
           429:
-            ShowMessage('Muitas consultas em sequência na BrasilAPI (HTTP 429). Aguarde alguns segundos e tente novamente.');
+            if ApiSelecionada = apiCnpjWs then
+              ShowMessage('Limite de consultas da API pública CNPJ.ws atingido (HTTP 429 — até 3 consultas por minuto).' +
+                LineEnding + 'Aguarde ou alterne para a BrasilAPI.')
+            else
+              ShowMessage('Muitas consultas em sequência na ' + NomeProvedor +
+                ' (HTTP 429). Aguarde alguns segundos e tente novamente.' +
+                LineEnding + MsgApi);
           500..599:
-            ShowMessage('A BrasilAPI está temporariamente indisponível (HTTP ' +
+            ShowMessage('A ' + NomeProvedor + ' está temporariamente indisponível (HTTP ' +
               IntToStr(StatusCode) + '). Tente novamente mais tarde.');
         else
-          ShowMessage('Erro inesperado ao consultar a BrasilAPI (HTTP ' +
+          ShowMessage('Erro inesperado ao consultar a ' + NomeProvedor + ' (HTTP ' +
             IntToStr(StatusCode) + ').' + LineEnding + MsgApi);
         end;
         Exit;
@@ -943,13 +1155,20 @@ begin
 
       if (JsonData = nil) or (not (JsonData is TJSONObject)) then
       begin
-        AtualizarStatus('Resposta JSON inválida recebida da BrasilAPI.', 0);
-        ShowMessage('A resposta da BrasilAPI não é um objeto JSON válido.');
+        AtualizarStatus('Resposta JSON inválida recebida da ' + NomeProvedor + '.', 0);
+        ShowMessage('A resposta da ' + NomeProvedor + ' não é um objeto JSON válido.');
         Exit;
       end;
 
       JsonObj := TJSONObject(JsonData);
-      PreencherCamposComJson(JsonObj);
+      if (ApiSelecionada = apiCnpjWs) and (LerObjetoJson(JsonObj, 'estabelecimento') = nil) then
+      begin
+        AtualizarStatus('Resposta incompleta recebida da CNPJ.ws.', 0);
+        ShowMessage('A resposta da CNPJ.ws não contém o bloco "estabelecimento".');
+        Exit;
+      end;
+
+      PreencherCamposComJson(JsonObj, ApiSelecionada);
 
       // Verifica no Firebird se o CNPJ já existe (sem travar a consulta caso o banco esteja offline)
       try
@@ -966,18 +1185,20 @@ begin
 
         if (FClienteEditandoId = 0) and CnpjJaExisteNoBanco(CnpjLimpo, 0, IdExistente) then
         begin
-          AtualizarStatus('Dados carregados (CNPJ já cadastrado no banco — ID ' +
-            IntToStr(IdExistente) + ').', 100);
-          ShowMessage('Dados consultados com sucesso!' + LineEnding +
+          AtualizarStatus('Dados carregados via ' + NomeProvedor +
+            ' (CNPJ já cadastrado no banco — ID ' + IntToStr(IdExistente) + ').', 100);
+          ShowMessage('Dados consultados com sucesso via ' + NomeProvedor + '!' + LineEnding +
             'Atenção: este CNPJ já está cadastrado no banco (ID ' +
             IntToStr(IdExistente) + '). Para alterar os dados, selecione o cliente na grade.');
         end
         else
         begin
-          AtualizarStatus('Consulta concluída! Confira os dados, adicione observações e salve.', 100);
+          AtualizarStatus('Consulta concluída via ' + NomeProvedor +
+            '! Confira os dados, adicione observações e salve.', 100);
         end;
       except
-        AtualizarStatus('Consulta concluída! Conecte ao Firebird para salvar o cliente.', 100);
+        AtualizarStatus('Consulta concluída via ' + NomeProvedor +
+          '! Conecte ao Firebird para salvar o cliente.', 100);
       end;
     finally
       JsonData.Free;
@@ -1150,6 +1371,46 @@ begin
       ShowMessage('Erro ao conectar no Firebird: ' + E.Message);
     end;
   end;
+end;
+
+procedure TForm1.chkApiBrasilChange(Sender: TObject);
+begin
+  if FAtualizandoSelecaoApi then
+    Exit;
+
+  FAtualizandoSelecaoApi := True;
+  try
+    if chkApiBrasil.Checked then
+      chkCnpjWs.Checked := False;
+  finally
+    FAtualizandoSelecaoApi := False;
+  end;
+
+  AtualizarRotuloApi;
+  if chkApiBrasil.Checked then
+    AtualizarStatus('API de consulta selecionada: BrasilAPI.', 0)
+  else if not chkCnpjWs.Checked then
+    AtualizarStatus('Nenhuma API selecionada. Marque BrasilAPI ou CNPJ.ws.', 0);
+end;
+
+procedure TForm1.chkCnpjWsChange(Sender: TObject);
+begin
+  if FAtualizandoSelecaoApi then
+    Exit;
+
+  FAtualizandoSelecaoApi := True;
+  try
+    if chkCnpjWs.Checked then
+      chkApiBrasil.Checked := False;
+  finally
+    FAtualizandoSelecaoApi := False;
+  end;
+
+  AtualizarRotuloApi;
+  if chkCnpjWs.Checked then
+    AtualizarStatus('API de consulta selecionada: CNPJ.ws (limite público: 3 consultas/min).', 0)
+  else if not chkApiBrasil.Checked then
+    AtualizarStatus('Nenhuma API selecionada. Marque BrasilAPI ou CNPJ.ws.', 0);
 end;
 
 procedure TForm1.btnPesquisarClick(Sender: TObject);

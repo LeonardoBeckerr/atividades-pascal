@@ -1,7 +1,7 @@
 object Form1: TForm1
-  Left = 530
+  Left = 468
   Height = 700
-  Top = 97
+  Top = 173
   Width = 1160
   Caption = 'Cadastro de Clientes (CNPJ) — Emissora de Rádio'
   ClientHeight = 700
@@ -31,9 +31,9 @@ object Form1: TForm1
     object lblTitulo: TLabel
       Left = 16
       Height = 23
-      Top = 8
-      Width = 511
-      Caption = 'Cadastro de Clientes — Emissora de Rádio (BrasilAPI + Firebird)'
+      Top = -8
+      Width = 595
+      Caption = 'Cadastro de Clientes — Emissora de Rádio (BrasilAPI / CNPJ.ws + Firebird)'
       Font.CharSet = ANSI_CHARSET
       Font.Color = clWhite
       Font.Height = -17
@@ -46,8 +46,8 @@ object Form1: TForm1
       Left = 16
       Height = 15
       Top = 34
-      Width = 429
-      Caption = 'Consulta automática de CNPJ via BrasilAPI e gestão comercial / OPEC em Firebird'
+      Width = 493
+      Caption = 'Consulta automática de CNPJ via BrasilAPI ou CNPJ.ws e gestão comercial / OPEC em Firebird'
       Font.CharSet = ANSI_CHARSET
       Font.Color = 15128003
       Font.Height = -12
@@ -160,6 +160,33 @@ object Form1: TForm1
         TabOrder = 6
         OnClick = btnTestarBancoClick
       end
+      object chkApiBrasil: TCheckBox
+        Left = 400
+        Height = 19
+        Top = 24
+        Width = 64
+        Caption = 'BrasilAPI'
+        Checked = True
+        State = cbChecked
+        TabOrder = 7
+        OnChange = chkApiBrasilChange
+      end
+      object chkCnpjWs: TCheckBox
+        Left = 488
+        Height = 19
+        Top = 24
+        Width = 62
+        Caption = 'Cnpj.Ws'
+        TabOrder = 8
+        OnChange = chkCnpjWsChange
+      end
+      object lblApi: TLabel
+        Left = 400
+        Height = 15
+        Top = 4
+        Width = 101
+        Caption = 'Api para Consultar:'
+      end
     end
   end
   object pnlCentro: TPanel
@@ -206,11 +233,12 @@ object Form1: TForm1
           Top = 0
           Width = 768
           Align = alClient
-          Caption = ' Dados da Empresa (Retorno BrasilAPI / Edição) '
+          Caption = ' Dados da Empresa '
           ClientHeight = 272
           ClientWidth = 764
           ParentBackground = False
           TabOrder = 0
+          OnClick = gbFichaClienteClick
           object lblCnpjFicha: TLabel
             Left = 10
             Height = 15
