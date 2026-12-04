@@ -890,15 +890,15 @@ begin
       '       ENDERECO, NUMERO, BAIRRO, MUNICIPIO, ESTADO, CEP, ' +
       '       TELEFONE, EMAIL, OBSERVACOES, DATA_CADASTRO ' +
       'FROM CLIENTES ' +
-      'WHERE UPPER(RAZAO_SOCIAL) LIKE UPPER(:P_TEXTO) ' +
-      '   OR UPPER(COALESCE(NOME_FANTASIA, '''')) LIKE UPPER(:P_TEXTO) ' +
-      '   OR CNPJ LIKE :P_CNPJ ' +
+      'WHERE UPPER(RAZAO_SOCIAL) LIKE UPPER(CAST(:P_TEXTO AS VARCHAR(300))) ' +
+      '   OR UPPER(COALESCE(NOME_FANTASIA, '''')) LIKE UPPER(CAST(:P_TEXTO AS VARCHAR(300))) ' +
+      '   OR CNPJ LIKE CAST(:P_CNPJ AS VARCHAR(60)) ' +
       'ORDER BY RAZAO_SOCIAL';
-    sqlClientes.ParamByName('P_TEXTO').AsString := '%' + FiltroLimpo + '%';
+    sqlClientes.ParamByName('P_TEXTO').AsString := '%' + LimitarTexto(FiltroLimpo, 250) + '%';
     if DigitosFiltro <> '' then
-      sqlClientes.ParamByName('P_CNPJ').AsString := '%' + DigitosFiltro + '%'
+      sqlClientes.ParamByName('P_CNPJ').AsString := '%' + LimitarTexto(DigitosFiltro, 50) + '%'
     else
-      sqlClientes.ParamByName('P_CNPJ').AsString := '%' + FiltroLimpo + '%';
+      sqlClientes.ParamByName('P_CNPJ').AsString := '%' + LimitarTexto(FiltroLimpo, 50) + '%';
   end;
 
   sqlClientes.Open;
@@ -1138,7 +1138,8 @@ begin
           429:
             if ApiSelecionada = apiCnpjWs then
               ShowMessage('Limite de consultas da API pública CNPJ.ws atingido (HTTP 429 — até 3 consultas por minuto).' +
-                LineEnding + 'Aguarde ou alterne para a BrasilAPI.')
+                LineEnding + MsgApi + LineEnding +
+                'Aguarde alguns segundos ou alterne para a BrasilAPI.')
             else
               ShowMessage('Muitas consultas em sequência na ' + NomeProvedor +
                 ' (HTTP 429). Aguarde alguns segundos e tente novamente.' +

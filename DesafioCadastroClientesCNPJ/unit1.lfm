@@ -1,11 +1,11 @@
 object Form1: TForm1
-  Left = 468
+  Left = 334
   Height = 700
   Top = 173
   Width = 1160
   Caption = 'Cadastro de Clientes (CNPJ) — Emissora de Rádio'
-  ClientHeight = 700
-  ClientWidth = 1160
+  ClientHeight = 0
+  ClientWidth = 0
   Color = 16052718
   Constraints.MinHeight = 620
   Constraints.MinWidth = 1000
